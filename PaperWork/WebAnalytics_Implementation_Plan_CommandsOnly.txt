@@ -1,0 +1,249 @@
+
+Web Analytics Data Aggregator — Step-by-Step Implementation Plan (Commands only, no code)
+=====================================================================================
+
+Context & Goals (short)
+-----------------------
+Build a .NET 8 backend that reads mocked GA/PSI JSON files, combines records, publishes to a REAL broker (RabbitMQ), consumes and aggregates daily stats, persists via EF Core to SQL, and exposes JWT-protected reporting APIs. Deliverable must run with Docker Compose (API + DB + Broker).
+
+High-level components
+---------------------
+- WebAnalytics.Api        -> Producer (ASP.NET Core Web API) — publishes combined records to RabbitMQ.
+- WebAnalytics.Worker     -> Consumer (Background service) — consumes messages, aggregates, persists to DB.
+- WebAnalytics.Shared     -> Shared models/DTOs between API and Worker (optional separate project).
+- Database                -> SQL Server (or PostgreSQL) used by EF Core.
+- Broker                  -> RabbitMQ (recommended) with analytics.raw exchange/queue and optional analytics.dlq.
+- docker-compose.yml      -> Orchestrates API, Worker, DB, RabbitMQ, and optional admin tools.
+- README + Swagger + Seed data + Logs + Video demo.
+
+PHASE 0 — Prerequisites (local)
+-------------------------------
+Ensure installed:
+- .NET 8 SDK
+- Docker & Docker Compose (v2+)
+- dotnet-ef tool (optional): dotnet tool install --global dotnet-ef
+- (Optional) SQL client or pgAdmin if using PostgreSQL.
+
+PHASE 1 — Project Scaffolding (commands)
+---------------------------------------
+1. Create solution and projects
+   dotnet new sln -n WebAnalytics
+   dotnet new webapi -n WebAnalytics.Api
+   dotnet new worker -n WebAnalytics.Worker
+   dotnet new classlib -n WebAnalytics.Shared   # optional
+   dotnet sln add WebAnalytics.Api WebAnalytics.Worker WebAnalytics.Shared
+
+2. Add project references (if using Shared)
+   dotnet add WebAnalytics.Api reference WebAnalytics.Shared
+   dotnet add WebAnalytics.Worker reference WebAnalytics.Shared
+
+3. Add NuGet packages (examples, run inside each project folder or use -p):
+   # RabbitMQ client
+   dotnet add WebAnalytics.Api package RabbitMQ.Client
+   dotnet add WebAnalytics.Worker package RabbitMQ.Client
+
+   # EF Core (for SQL Server)
+   dotnet add WebAnalytics.Api package Microsoft.EntityFrameworkCore
+   dotnet add WebAnalytics.Api package Microsoft.EntityFrameworkCore.Design
+   dotnet add WebAnalytics.Api package Microsoft.EntityFrameworkCore.SqlServer
+   dotnet add WebAnalytics.Api package Microsoft.EntityFrameworkCore.Tools
+
+   dotnet add WebAnalytics.Worker package Microsoft.EntityFrameworkCore
+   dotnet add WebAnalytics.Worker package Microsoft.EntityFrameworkCore.SqlServer
+
+   # Auth, Swagger, logging etc.
+   dotnet add WebAnalytics.Api package Microsoft.AspNetCore.Authentication.JwtBearer
+   dotnet add WebAnalytics.Api package Swashbuckle.AspNetCore
+
+4. Initialize git repo and create standard folders
+   git init
+   git checkout -b main
+   mkdir -p docs infra docker seed mocks
+
+PHASE 2 — Define Models & EF Core (commands & migrations)
+----------------------------------------------------------
+1. Add DbContext and entities in Shared or Api project (no code here; just plan)
+2. Add EF Core tools and create initial migration (execute from the project used to run migrations, often Api)
+   dotnet ef migrations add InitDb -p WebAnalytics.Api -s WebAnalytics.Api
+   dotnet ef database update -p WebAnalytics.Api -s WebAnalytics.Api
+
+3. If using Worker as the migration runner, apply migrations from Worker instead:
+   dotnet ef migrations add InitDb -p WebAnalytics.Worker -s WebAnalytics.Worker
+   dotnet ef database update -p WebAnalytics.Worker -s WebAnalytics.Worker
+
+PHASE 3 — RabbitMQ & Docker Compose (commands + files)
+-----------------------------------------------------
+1. Create docker-compose.yml (skeleton)
+   - Services: api, worker (optional), rabbitmq (rabbitmq:3-management), db (mssql or postgres)
+   - Expose ports: RabbitMQ 5672, 15672; DB ports; API port.
+   - Include environment variables for connection strings and RabbitMQ host names.
+   - Add healthchecks and depends_on where appropriate.
+   (No code here; just remember to include: analytics.raw exchange/queue & analytics.dlq configuration in service start scripts or app init.)
+
+2. Example commands to bring up services locally
+   docker compose up -d
+   docker compose logs -f api
+   docker compose logs -f worker
+   docker compose logs -f rabbitmq
+
+3. RabbitMQ management UI
+   - Access: http://localhost:15672 (user: guest / pass: guest)
+   - Verify queues and exchanges created after components run.
+
+PHASE 4 — Mock Data & Seeding (commands)
+----------------------------------------
+1. Add mock JSON files in /seed or /mocks (e.g., ga/*.json, psi/*.json).
+2. Provide a seed script (executable or dotnet tool) that reads mock files and publishes messages to RabbitMQ via API or direct producer script.
+   - Option A: Seed via API endpoints (preferred): curl or httpie commands to POST mock JSON to /ingest endpoint.
+     Example: curl -X POST http://localhost:5000/api/analytics/ingest -H "Content-Type: application/json" -d @seed/ga/sample1.json
+   - Option B: Direct CLI publisher (dotnet run in small console project) that publishes messages to the broker.
+3. Document how to run seed in README:
+   docker compose up -d
+   (wait or healthcheck)
+   ./scripts/seed.sh   # or a sequence of curl commands
+
+PHASE 5 — Producer (API) Setup (commands & checks)
+-------------------------------------------------
+1. Register RabbitMQ connection as a service (configuration in appsettings or env vars).
+2. Add an ingest endpoint: POST /api/analytics/ingest (accepts combined record).
+3. Add Swagger (Swashbuckle) and secure report routes with JWT (Auth setup).
+4. Run API locally (development):
+   dotnet run --project WebAnalytics.Api
+   # or inside Docker: docker compose up -d api
+
+5. Verify API:
+   - Open Swagger: http://localhost:<api-port>/swagger
+   - POST sample JSON using curl or Postman.
+
+PHASE 6 — Consumer (Worker) Setup (commands & checks)
+----------------------------------------------------
+1. Create a BackgroundService in Worker to consume from RabbitMQ (autoAck:false).
+2. Register Worker as service in Program.cs and ensure Worker has DB connection string.
+3. Run Worker locally:
+   dotnet run --project WebAnalytics.Worker
+   # or in docker: docker compose up -d worker
+
+4. Verify consumption from RabbitMQ management UI and worker logs.
+   docker compose logs -f worker
+
+PHASE 7 — Aggregation & Persistence (plan steps)
+------------------------------------------------
+1. On message received:
+   - Parse combined record (page, date, users, sessions, views, performanceScore, LCP_ms).
+   - Insert raw record into RawData table (DbContext.RawData.Add + SaveChangesAsync).
+   - Compute/update DailyStats for that Date:
+     - Sum Users, Sessions, Views for the date.
+     - Compute average of performanceScore for the date.
+     - Upsert DailyStats (insert if not exists, otherwise update totals/avg).
+2. Only ACK the message after successful DB transaction commit.
+3. Implement retry logic for transient failures (3 attempts with exponential backoff).
+4. Optionally publish failed messages to DLQ after retries exhausted (analytics.dlq).
+
+PHASE 8 — Auth & Reporting APIs (commands & endpoints)
+-----------------------------------------------------
+1. Implement simple auth (User table) and JWT issuance.
+   Endpoints (example):
+   - POST /auth/register  (create user)
+   - POST /auth/login     (issue JWT)
+2. Protect reporting endpoints with JWT middleware and [Authorize] attribute.
+   - GET /reports/overview  → aggregated totals across all pages & dates from DailyStats.
+   - GET /reports/pages     → grouped by page with per-page totals/averages (query DailyStats or RawData).
+3. Test via Swagger UI (use "Authorize" button to paste Bearer token).
+
+PHASE 9 — Reliability, Logging & Observability (commands & checks)
+-----------------------------------------------------------------
+1. Add structured logging (Serilog or Microsoft logging) and ensure logs show:
+   - message published -> consumed -> saved
+   - retries attempted (include attempt count)
+   - errors with stack traces and context
+2. Add health endpoints:
+   - GET /health or /healthz mapped to app liveness checks.
+3. Add metrics (optional) and wire to /metrics endpoint if using Prometheus client.
+
+PHASE 10 — Docker Compose polish & Extras (commands)
+----------------------------------------------------
+1. Add healthchecks and depends_on strategies in docker-compose.yml.
+2. Add restart policies for worker and api (always or on-failure).
+3. Ensure container waits for DB & RabbitMQ before running migrations (wait-for scripts or healthcheck loops).
+4. Build images and run:
+   docker compose build --no-cache
+   docker compose up -d
+
+PHASE 11 — Testing & Acceptance (manual steps)
+-----------------------------------------------
+1. Start stack:
+   docker compose up -d
+2. Seed mock data (run seed script or POST via curl).
+3. Watch logs:
+   docker compose logs -f api
+   docker compose logs -f worker
+   docker compose logs -f rabbitmq
+4. Verify DB rows in RawData and DailyStats tables (use SQL client).
+5. Use Swagger to login, get JWT, hit /reports endpoints and verify results.
+6. Demonstrate retry behavior by temporarily stopping DB or worker and then restarting to show retries and DLQ behavior.
+7. Capture logs/screenshots for submission.
+
+PHASE 12 — Documentation & Submission (commands & files)
+--------------------------------------------------------
+1. README.md should include:
+   - Architecture diagram (Producer → Broker → Consumer → DB → API)
+   - How to run locally (docker compose up -d)
+   - How to seed data (list of curl commands or seed script usage)
+   - How to access Swagger and get JWT
+   - How to inspect RabbitMQ (management UI link)
+   - How to run migrations manually (dotnet ef database update ...)
+2. Add docker-compose.yml, docker/Dockerfile(s), seed files, sample mock JSON files, and logs directory to repository.
+3. Prepare 10-minute demo recording showing end-to-end flow.
+
+PHASE 13 — Optional Bonuses (commands & notes)
+----------------------------------------------
+1. Add DLQ configuration in RabbitMQ (queue arguments) and document it.
+2. Add unit tests for adapters and aggregator using xUnit:
+   dotnet add WebAnalytics.Worker package xunit
+   dotnet add WebAnalytics.Worker package Moq
+3. Add minimal frontend (Angular) that calls API (optional).
+4. Add health & metrics endpoints and expose them in docker-compose.
+
+Checklist before submission
+---------------------------
+- [ ] docker-compose.yml includes api, worker (or run worker inside api), db, rabbitmq
+- [ ] Mock JSON files included and seed instructions provided
+- [ ] Swagger available and report endpoints secured by JWT
+- [ ] EF Core migrations included and DB schema initialized
+- [ ] Logs show publish -> consume -> save and retry attempts
+- [ ] README contains build/run/seed/test steps and architecture diagram
+- [ ] Optional: DLQ, tests, healthchecks, metrics
+
+Important commands summary (copy-paste)
+--------------------------------------
+dotnet new sln -n WebAnalytics
+dotnet new webapi -n WebAnalytics.Api
+dotnet new worker -n WebAnalytics.Worker
+dotnet new classlib -n WebAnalytics.Shared
+dotnet sln add WebAnalytics.Api WebAnalytics.Worker WebAnalytics.Shared
+
+dotnet add WebAnalytics.Api reference WebAnalytics.Shared
+dotnet add WebAnalytics.Worker reference WebAnalytics.Shared
+
+dotnet add WebAnalytics.Api package RabbitMQ.Client
+dotnet add WebAnalytics.Worker package RabbitMQ.Client
+dotnet add WebAnalytics.Api package Microsoft.EntityFrameworkCore
+dotnet add WebAnalytics.Api package Microsoft.EntityFrameworkCore.Design
+dotnet add WebAnalytics.Api package Microsoft.EntityFrameworkCore.SqlServer
+dotnet add WebAnalytics.Api package Microsoft.EntityFrameworkCore.Tools
+dotnet add WebAnalytics.Api package Microsoft.AspNetCore.Authentication.JwtBearer
+dotnet add WebAnalytics.Api package Swashbuckle.AspNetCore
+
+dotnet ef migrations add InitDb -p WebAnalytics.Api -s WebAnalytics.Api
+dotnet ef database update -p WebAnalytics.Api -s WebAnalytics.Api
+
+docker compose up -d
+docker compose logs -f api
+docker compose logs -f worker
+docker compose logs -f rabbitmq
+
+curl -X POST http://localhost:5000/api/analytics/ingest -H "Content-Type: application/json" -d @seed/ga/sample1.json
+
+Final notes
+-----------
+Follow the plan step-by-step. Use RabbitMQ since it fulfills the assignment requirement for a real broker and supports DLQ/retry patterns easily. Keep your commits granular and document each step in README so reviewers can reproduce your results.

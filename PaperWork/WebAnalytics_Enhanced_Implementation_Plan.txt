@@ -1,0 +1,731 @@
+Web Analytics Data Aggregator — Enhanced Implementation Plan (With All Bonuses)
+================================================================================
+
+Context & Goals
+---------------
+Build a .NET 8 backend that reads mocked GA/PSI JSON files, combines records, publishes to a REAL broker (RabbitMQ), consumes and aggregates daily stats, persists via EF Core to SQL, and exposes JWT-protected reporting APIs. Deliverable must run with Docker Compose (API + DB + Broker).
+
+ALL BONUSES INCLUDED:
+- Docker Compose healthchecks & wait-for scripts
+- Dead-letter queue (DLQ) with reason captured
+- Unit tests (adapters, aggregator)
+- Minimal frontend page to display reports (Angular)
+- Metrics endpoint (/health, /metrics)
+- README diagram of flow (Producer → Broker → Consumer → DB → API)
+
+High-level components
+---------------------
+- WebAnalytics.Api        -> Producer (ASP.NET Core Web API) — publishes combined records to RabbitMQ.
+- WebAnalytics.Worker     -> Consumer (Background service) — consumes messages, aggregates, persists to DB.
+- WebAnalytics.Shared     -> Shared models/DTOs between API and Worker.
+- WebAnalytics.Tests      -> Unit tests project (xUnit).
+- WebAnalytics.Frontend   -> Angular frontend for displaying reports.
+- Database                -> SQL Server (or PostgreSQL) used by EF Core.
+- Broker                  -> RabbitMQ with analytics.raw exchange/queue and analytics.dlq.
+- docker-compose.yml      -> Orchestrates API, Worker, DB, RabbitMQ with healthchecks and wait-for scripts.
+- README + ARCHITECTURE.md + Swagger + Seed data + Logs + Video demo.
+
+CONTEXT CHECKING PLAN
+=====================
+Before starting implementation, verify:
+
+1. Requirements Check:
+   ✓ Read data from two JSON sources (GA and PSI mock files)
+   ✓ Combine records into standard format
+   ✓ Publish to REAL message broker (RabbitMQ - no in-memory queues)
+   ✓ Consume and aggregate per day (totalUsers, totalSessions, totalViews, avgPerformance)
+   ✓ Persist to DB using EF Core
+   ✓ JWT-protected reporting APIs (/reports/overview, /reports/pages)
+   ✓ Basic auth (register/login)
+   ✓ Retry logic (3 attempts with backoff)
+   ✓ Docker Compose setup
+
+2. Database Schema Check:
+   ✓ Users table: Id, Name, Email, PasswordHash, CreatedAt
+   ✓ RawData table: Id, Date, Page, Users, Sessions, Views, PerformanceScore, LCPms, ReceivedAt
+   ✓ DailyStats table: Id, Date, TotalUsers, TotalSessions, TotalViews, AvgPerformance, LastUpdatedAt
+
+3. RabbitMQ Setup Check:
+   ✓ Exchange: analytics.raw (direct/fanout)
+   ✓ Queue: analytics.raw.q
+   ✓ Dead-letter queue: analytics.dlq (with reason capture)
+   ✓ Connection configured in both API and Worker
+
+4. Bonus Features Check:
+   ✓ Docker Compose healthchecks for all services
+   ✓ Wait-for scripts for DB and RabbitMQ readiness
+   ✓ DLQ with reason captured in message headers/body
+   ✓ Unit tests for adapters and aggregator services
+   ✓ Angular frontend for reports display
+   ✓ /health and /metrics endpoints
+   ✓ Architecture diagram in README.md
+
+PHASE 0 — Prerequisites (local)
+-------------------------------
+Ensure installed:
+- .NET 8 SDK
+- Docker & Docker Compose (v2+)
+- Node.js & npm (for Angular frontend)
+- Angular CLI: npm install -g @angular/cli
+- dotnet-ef tool: dotnet tool install --global dotnet-ef
+- (Optional) SQL client or pgAdmin if using PostgreSQL.
+
+PHASE 1 — Project Scaffolding (commands)
+---------------------------------------
+1. Create solution and projects
+   dotnet new sln -n WebAnalytics
+   dotnet new webapi -n WebAnalytics.Api
+   dotnet new worker -n WebAnalytics.Worker
+   dotnet new classlib -n WebAnalytics.Shared
+   dotnet new xunit -n WebAnalytics.Tests
+   dotnet sln add WebAnalytics.Api WebAnalytics.Worker WebAnalytics.Shared WebAnalytics.Tests
+
+2. Create Angular frontend project
+   ng new WebAnalytics.Frontend --routing --style=css --skip-git
+   cd WebAnalytics.Frontend
+   npm install
+
+3. Add project references
+   dotnet add WebAnalytics.Api reference WebAnalytics.Shared
+   dotnet add WebAnalytics.Worker reference WebAnalytics.Shared
+   dotnet add WebAnalytics.Tests reference WebAnalytics.Api
+   dotnet add WebAnalytics.Tests reference WebAnalytics.Worker
+   dotnet add WebAnalytics.Tests reference WebAnalytics.Shared
+
+4. Add NuGet packages
+   # RabbitMQ client
+   dotnet add WebAnalytics.Api package RabbitMQ.Client
+   dotnet add WebAnalytics.Worker package RabbitMQ.Client
+
+   # EF Core (for SQL Server)
+   dotnet add WebAnalytics.Api package Microsoft.EntityFrameworkCore
+   dotnet add WebAnalytics.Api package Microsoft.EntityFrameworkCore.Design
+   dotnet add WebAnalytics.Api package Microsoft.EntityFrameworkCore.SqlServer
+   dotnet add WebAnalytics.Api package Microsoft.EntityFrameworkCore.Tools
+
+   dotnet add WebAnalytics.Worker package Microsoft.EntityFrameworkCore
+   dotnet add WebAnalytics.Worker package Microsoft.EntityFrameworkCore.SqlServer
+
+   # Auth, Swagger, logging
+   dotnet add WebAnalytics.Api package Microsoft.AspNetCore.Authentication.JwtBearer
+   dotnet add WebAnalytics.Api package Swashbuckle.AspNetCore
+   dotnet add WebAnalytics.Api package Serilog.AspNetCore
+   dotnet add WebAnalytics.Api package Serilog.Sinks.Console
+   dotnet add WebAnalytics.Api package Serilog.Sinks.File
+
+   # Health checks and metrics
+   dotnet add WebAnalytics.Api package AspNetCore.HealthChecks.UI
+   dotnet add WebAnalytics.Api package AspNetCore.HealthChecks.UI.Client
+   dotnet add WebAnalytics.Api package AspNetCore.HealthChecks.RabbitMQ
+   dotnet add WebAnalytics.Api package AspNetCore.HealthChecks.SqlServer
+   dotnet add WebAnalytics.Api package prometheus-net.AspNetCore
+
+   # Testing
+   dotnet add WebAnalytics.Tests package xunit
+   dotnet add WebAnalytics.Tests package Moq
+   dotnet add WebAnalytics.Tests package FluentAssertions
+   dotnet add WebAnalytics.Tests package Microsoft.NET.Test.Sdk
+
+5. Initialize git repo and create standard folders
+   git init
+   git checkout -b main
+   mkdir -p docs infra docker seed mocks scripts wait-for
+
+PHASE 2 — Define Models & EF Core (commands & migrations)
+----------------------------------------------------------
+1. Create entity models in WebAnalytics.Shared:
+   - User.cs (Id, Name, Email, PasswordHash, CreatedAt)
+   - RawData.cs (Id, Date, Page, Users, Sessions, Views, PerformanceScore, LCPms, ReceivedAt)
+   - DailyStats.cs (Id, Date, TotalUsers, TotalSessions, TotalViews, AvgPerformance, LastUpdatedAt)
+
+2. Create DbContext in WebAnalytics.Shared or WebAnalytics.Api:
+   - WebAnalyticsDbContext.cs with DbSets for Users, RawData, DailyStats
+
+3. Create initial migration (execute from Api project)
+   dotnet ef migrations add InitDb -p WebAnalytics.Api -s WebAnalytics.Api
+
+4. Verify migration files created:
+   ls WebAnalytics.Api/Migrations/
+
+PHASE 3 — RabbitMQ & Docker Compose Setup (commands + files)
+-------------------------------------------------------------
+1. Create docker-compose.yml with:
+   - Services: api, worker, rabbitmq (rabbitmq:3-management), db (mssql or postgres)
+   - Healthchecks for all services
+   - Wait-for scripts for DB and RabbitMQ readiness
+   - Environment variables for connection strings
+   - Depends_on with healthcheck conditions
+   - Restart policies (always or on-failure)
+   - Ports: RabbitMQ 5672, 15672; DB ports; API port 5000/5001
+
+2. Create wait-for scripts:
+   - wait-for/docker-wait-for-it.sh (for Linux/Mac)
+   - wait-for/docker-wait-for-it.ps1 (for Windows)
+   - Scripts should check DB and RabbitMQ health before starting API/Worker
+
+3. Create RabbitMQ initialization script:
+   - infra/rabbitmq/init-rabbitmq.sh or .ps1
+   - Create exchange: analytics.raw (direct)
+   - Create queue: analytics.raw.q
+   - Bind queue to exchange
+   - Create DLQ: analytics.dlq
+   - Configure DLQ routing (x-dead-letter-exchange, x-dead-letter-routing-key)
+
+4. Test Docker Compose setup:
+   docker compose up -d
+   docker compose ps
+   docker compose logs -f rabbitmq
+
+5. Verify RabbitMQ Management UI:
+   - Access: http://localhost:15672 (user: guest / pass: guest)
+   - Verify exchanges and queues exist
+
+PHASE 4 — Mock Data & Seeding (commands)
+----------------------------------------
+1. Create mock JSON files structure:
+   mkdir -p seed/ga seed/psi
+   - seed/ga/sample1.json, sample2.json, sample3.json (GA format)
+   - seed/psi/sample1.json, sample2.json, sample3.json (PSI format)
+
+2. GA mock format example:
+   { "date": "2025-10-20", "page": "/home", "users": 120, "sessions": 150, "views": 310 }
+
+3. PSI mock format example:
+   { "date": "2025-10-20", "page": "/home", "performanceScore": 0.9, "LCP_ms": 2100 }
+
+4. Create seed script (scripts/seed.sh or seed.ps1):
+   - Reads GA and PSI JSON files
+   - Combines them into standard format
+   - Posts to API ingest endpoint via curl/httpie
+
+5. Seed script commands (Linux/Mac):
+   #!/bin/bash
+   curl -X POST http://localhost:5000/api/analytics/ingest -H "Content-Type: application/json" -d @seed/ga/sample1.json
+   curl -X POST http://localhost:5000/api/analytics/ingest -H "Content-Type: application/json" -d @seed/psi/sample1.json
+   # ... repeat for all samples
+
+6. Document seed process in README.md
+
+PHASE 5 — Producer (API) Setup (commands & checks)
+-------------------------------------------------
+1. Configure RabbitMQ connection service:
+   - Register IConnectionFactory in Program.cs
+   - Read connection string from appsettings.json or environment variables
+   - Create exchange and queue on startup (or use RabbitMQ init script)
+
+2. Create adapters/services:
+   - GoogleAnalyticsAdapter.cs (reads GA JSON, converts to standard format)
+   - PageSpeedInsightsAdapter.cs (reads PSI JSON, converts to standard format)
+   - AnalyticsDataCombiner.cs (combines GA + PSI data)
+
+3. Create RabbitMQ publisher service:
+   - RabbitMQPublisher.cs (publishes combined records to analytics.raw exchange)
+   - Serialize to JSON
+   - Add message headers (timestamp, source, etc.)
+
+4. Add ingest endpoint:
+   - POST /api/analytics/ingest (accepts combined record)
+   - Uses adapters to process GA/PSI data
+   - Publishes to RabbitMQ
+   - Returns 202 Accepted
+
+5. Configure Swagger:
+   - Enable Swagger UI
+   - Add XML comments for better documentation
+   - Configure Swagger security scheme for JWT
+
+6. Run API locally:
+   dotnet run --project WebAnalytics.Api
+   # Verify: http://localhost:5000/swagger
+
+7. Test ingest endpoint:
+   curl -X POST http://localhost:5000/api/analytics/ingest -H "Content-Type: application/json" -d @seed/ga/sample1.json
+
+PHASE 6 — Consumer (Worker) Setup (commands & checks)
+----------------------------------------------------
+1. Create BackgroundService in Worker:
+   - AnalyticsConsumerService.cs extends BackgroundService
+   - Consumes from RabbitMQ queue (analytics.raw.q)
+   - Set autoAck: false (manual acknowledgment)
+
+2. Register services in Worker Program.cs:
+   - DbContext
+   - RabbitMQ connection
+   - Background service
+
+3. Implement message consumption:
+   - BasicConsume with manual acknowledgment
+   - Parse JSON message
+   - Process message (save to DB and aggregate)
+
+4. Run Worker locally:
+   dotnet run --project WebAnalytics.Worker
+
+5. Verify consumption:
+   - Check RabbitMQ Management UI (queue should have messages consumed)
+   - Check worker logs: docker compose logs -f worker
+
+PHASE 7 — Aggregation & Persistence (plan steps)
+------------------------------------------------
+1. On message received in Worker:
+   - Parse combined record (page, date, users, sessions, views, performanceScore, LCP_ms)
+   - Start DB transaction
+   - Insert raw record into RawData table (DbContext.RawData.Add + SaveChangesAsync)
+   - Compute/update DailyStats for that Date:
+     * Query existing DailyStats for the date
+     * If exists: update totals (sum new values) and recalculate avgPerformance
+     * If not exists: create new DailyStats record
+   - Commit transaction
+
+2. Message acknowledgment:
+   - Only ACK message after successful DB transaction commit
+   - If transaction fails: NACK message (requeue or send to DLQ)
+
+3. Implement retry logic:
+   - Wrap DB operations in retry policy (3 attempts)
+   - Exponential backoff: 1s, 2s, 4s
+   - Log each retry attempt with attempt number
+   - After 3 failed attempts: publish to DLQ with reason
+
+4. DLQ implementation:
+   - Create analytics.dlq queue in RabbitMQ
+   - On final failure: publish message to DLQ
+   - Include reason in message headers:
+     * x-reason: "Max retries exceeded"
+     * x-failure-reason: exception message
+     * x-attempts: 3
+     * x-original-timestamp: original message timestamp
+
+5. Test retry and DLQ:
+   - Temporarily stop DB
+   - Send test message
+   - Verify retry logs (3 attempts)
+   - Verify message appears in DLQ
+   - Restart DB and verify message can be reprocessed
+
+PHASE 8 — Auth & Reporting APIs (commands & endpoints)
+-----------------------------------------------------
+1. Implement authentication:
+   - Create UserService.cs (register, login, password hashing)
+   - POST /auth/register (Name, Email, Password)
+   - POST /auth/login (Email, Password) → returns JWT token
+   - Use BCrypt or similar for password hashing
+
+2. Configure JWT:
+   - Add JWT authentication middleware
+   - Configure token validation (issuer, audience, secret)
+   - Set token expiration (e.g., 24 hours)
+
+3. Create reporting endpoints (JWT-protected):
+   - GET /reports/overview
+     * Query DailyStats table
+     * Aggregate totals across all dates
+     * Return: { totalUsers, totalSessions, totalViews, avgPerformance }
+   - GET /reports/pages
+     * Query RawData table
+     * Group by Page
+     * Calculate per-page totals and averages
+     * Return: [{ page, totalUsers, totalSessions, totalViews, avgPerformance }, ...]
+
+4. Protect endpoints:
+   - Add [Authorize] attribute to report endpoints
+   - Configure Swagger to accept Bearer token
+
+5. Test authentication flow:
+   - Register user via Swagger
+   - Login and get JWT token
+   - Use token in Swagger "Authorize" button
+   - Call /reports/overview and /reports/pages
+
+PHASE 9 — Health Checks & Metrics (commands & endpoints)
+--------------------------------------------------------
+1. Configure health checks:
+   - Add health check for SQL Server (DbContext)
+   - Add health check for RabbitMQ connection
+   - Register health check endpoints:
+     * GET /health (basic health)
+     * GET /health/ready (readiness probe)
+     * GET /health/live (liveness probe)
+
+2. Configure metrics:
+   - Add Prometheus metrics middleware
+   - Track metrics:
+     * Messages published (counter)
+     * Messages consumed (counter)
+     * Messages failed (counter)
+     * DB operations duration (histogram)
+     * Aggregation duration (histogram)
+   - Expose metrics endpoint: GET /metrics
+
+3. Update docker-compose.yml:
+   - Add healthcheck configurations for all services
+   - Use healthcheck endpoints in depends_on conditions
+
+4. Test health and metrics:
+   curl http://localhost:5000/health
+   curl http://localhost:5000/metrics
+
+PHASE 10 — Unit Tests (commands & structure)
+--------------------------------------------
+1. Create test project structure:
+   - WebAnalytics.Tests/Adapters/ (test adapters)
+   - WebAnalytics.Tests/Services/ (test services)
+   - WebAnalytics.Tests/Aggregators/ (test aggregation logic)
+
+2. Test adapters:
+   - GoogleAnalyticsAdapterTests.cs
+     * Test reading GA JSON
+     * Test conversion to standard format
+   - PageSpeedInsightsAdapterTests.cs
+     * Test reading PSI JSON
+     * Test conversion to standard format
+
+3. Test aggregator:
+   - AnalyticsAggregatorTests.cs
+     * Test daily aggregation logic
+     * Test sum calculations
+     * Test average calculations
+     * Test upsert logic (insert vs update)
+
+4. Mock dependencies:
+   - Mock DbContext using Moq
+   - Mock RabbitMQ connection (if needed)
+   - Use in-memory database for integration tests
+
+5. Run tests:
+   dotnet test WebAnalytics.Tests
+   dotnet test WebAnalytics.Tests --verbosity normal
+
+PHASE 11 — Angular Frontend (commands & setup)
+----------------------------------------------
+1. Create Angular project structure:
+   - src/app/components/reports-overview/
+   - src/app/components/reports-pages/
+   - src/app/services/auth.service.ts
+   - src/app/services/reports.service.ts
+   - src/app/models/ (interfaces for API responses)
+
+2. Install Angular dependencies:
+   cd WebAnalytics.Frontend
+   npm install @angular/common @angular/core @angular/router
+   npm install axios or @angular/common/http
+
+3. Create services:
+   - AuthService: login, register, token management
+   - ReportsService: getOverview(), getPages()
+
+4. Create components:
+   - ReportsOverviewComponent: displays totals
+   - ReportsPagesComponent: displays per-page statistics
+   - LoginComponent: login form
+   - RegisterComponent: registration form
+
+5. Configure HTTP interceptor:
+   - Add JWT token to all API requests
+   - Handle 401 unauthorized (redirect to login)
+
+6. Create routing:
+   - /login → LoginComponent
+   - /register → RegisterComponent
+   - /reports/overview → ReportsOverviewComponent
+   - /reports/pages → ReportsPagesComponent
+
+7. Build and serve:
+   ng build
+   ng serve
+   # Test: http://localhost:4200
+
+8. Update docker-compose.yml:
+   - Add frontend service
+   - Build Angular app in Dockerfile
+   - Expose port 4200
+
+PHASE 12 — Docker Compose Polish & Healthchecks
+-----------------------------------------------
+1. Enhance docker-compose.yml:
+   - Add healthcheck for each service:
+     * api: check /health endpoint
+     * worker: check process status
+     * db: check DB connection
+     * rabbitmq: check management API
+   - Add depends_on with healthcheck conditions:
+     * api depends_on: db (healthy), rabbitmq (healthy)
+     * worker depends_on: db (healthy), rabbitmq (healthy)
+
+2. Create wait-for scripts:
+   - wait-for/docker-wait-for-it.sh:
+     * Wait for DB port to be available
+     * Wait for RabbitMQ port to be available
+     * Use in Dockerfile CMD or entrypoint
+
+3. Add restart policies:
+   - restart: always (for api, worker)
+   - restart: unless-stopped (for db, rabbitmq)
+
+4. Add volume mounts:
+   - DB data persistence
+   - RabbitMQ data persistence
+   - Logs directory
+
+5. Build and test:
+   docker compose build --no-cache
+   docker compose up -d
+   docker compose ps (verify all services healthy)
+
+PHASE 13 — DLQ Implementation & Reason Capture
+----------------------------------------------
+1. Configure DLQ in RabbitMQ:
+   - Create analytics.dlq queue
+   - Set x-dead-letter-exchange on analytics.raw.q
+   - Set x-dead-letter-routing-key
+
+2. Implement DLQ publisher in Worker:
+   - On final retry failure, publish to DLQ
+   - Include reason in message:
+     * Message headers: x-reason, x-failure-reason, x-attempts, x-timestamp
+     * Message body: original message + error details
+
+3. Create DLQ monitoring:
+   - Add endpoint to view DLQ messages (optional, admin only)
+   - Log DLQ messages with full context
+
+4. Test DLQ:
+   - Stop DB
+   - Send messages
+   - Verify messages go to DLQ after retries
+   - Check message headers for reason
+
+PHASE 14 — Logging & Observability
+----------------------------------
+1. Configure structured logging (Serilog):
+   - Console sink (for development)
+   - File sink (for production)
+   - JSON formatter for structured logs
+
+2. Add logging points:
+   - Message published (info): "Message published to RabbitMQ: {MessageId}"
+   - Message consumed (info): "Message consumed from queue: {MessageId}"
+   - Message saved (info): "Message saved to DB: {RawDataId}"
+   - Retry attempt (warning): "Retry attempt {Attempt} for message {MessageId}: {Error}"
+   - DLQ published (error): "Message sent to DLQ: {MessageId}, Reason: {Reason}"
+
+3. Add correlation IDs:
+   - Generate correlation ID per message
+   - Include in all log entries
+   - Track message flow: publish → consume → save
+
+4. Log aggregation:
+   - Ensure logs are searchable
+   - Include timestamps, log levels, correlation IDs
+
+PHASE 15 — Testing & Acceptance (manual steps)
+---------------------------------------------
+1. Start full stack:
+   docker compose up -d
+   docker compose ps (verify all services running and healthy)
+
+2. Wait for services to be ready:
+   - Check health endpoints: curl http://localhost:5000/health
+   - Verify RabbitMQ queues exist in management UI
+
+3. Seed mock data:
+   ./scripts/seed.sh
+   # or manually POST JSON files
+
+4. Monitor logs:
+   docker compose logs -f api
+   docker compose logs -f worker
+   docker compose logs -f rabbitmq
+
+5. Verify message flow:
+   - Check logs show: publish → consume → save
+   - Verify retry attempts logged (if any failures)
+   - Verify DLQ messages (if any failures after retries)
+
+6. Verify database:
+   - Connect to DB
+   - Check RawData table has records
+   - Check DailyStats table has aggregated data
+
+7. Test API endpoints:
+   - Register user via Swagger
+   - Login and get JWT
+   - Call /reports/overview (verify totals)
+   - Call /reports/pages (verify per-page stats)
+
+8. Test frontend:
+   - Open http://localhost:4200
+   - Login
+   - View reports overview
+   - View reports pages
+
+9. Test reliability:
+   - Stop DB temporarily
+   - Send messages
+   - Verify retry logs (3 attempts)
+   - Verify messages in DLQ
+   - Restart DB
+   - Verify messages can be reprocessed
+
+10. Test health and metrics:
+    curl http://localhost:5000/health
+    curl http://localhost:5000/metrics
+
+PHASE 16 — Documentation & Architecture Diagram
+-----------------------------------------------
+1. Create README.md with:
+   - Project overview
+   - Architecture diagram (ASCII or Mermaid):
+     ```
+     [GA JSON] ──┐
+                 ├─→ [Adapters] ─→ [Combiner] ─→ [RabbitMQ] ─→ [Consumer] ─→ [Aggregator] ─→ [DB]
+     [PSI JSON] ─┘                                                                    │
+                                                                                      ↓
+                                                                    [Reporting API] ← [DailyStats]
+                                                                           │
+                                                                           ↓
+                                                                    [Angular Frontend]
+     ```
+   - Prerequisites
+   - How to run: docker compose up -d
+   - How to seed data: ./scripts/seed.sh
+   - How to access Swagger: http://localhost:5000/swagger
+   - How to get JWT: POST /auth/login
+   - How to access RabbitMQ UI: http://localhost:15672
+   - How to run migrations: dotnet ef database update
+   - How to run tests: dotnet test
+   - API endpoints documentation
+   - Environment variables
+
+2. Create ARCHITECTURE.md with:
+   - Detailed architecture explanation
+   - Component interactions
+   - Data flow diagram
+   - Technology choices rationale
+   - DLQ strategy explanation
+   - Retry strategy explanation
+
+3. Add code comments:
+   - XML documentation comments for public APIs
+   - Inline comments for complex logic
+
+4. Create API documentation:
+   - Swagger annotations
+   - Request/response examples
+   - Error responses
+
+PHASE 17 — Final Verification & Submission Prep
+-----------------------------------------------
+1. Run full acceptance checklist:
+   - [ ] docker-compose.yml includes api, worker, db, rabbitmq, frontend
+   - [ ] All services have healthchecks
+   - [ ] Wait-for scripts working
+   - [ ] Mock JSON files included
+   - [ ] Seed script working
+   - [ ] Swagger available and JWT secured
+   - [ ] EF Core migrations included
+   - [ ] Logs show publish → consume → save
+   - [ ] Retry attempts logged
+   - [ ] DLQ configured and tested
+   - [ ] Unit tests passing
+   - [ ] Frontend displaying reports
+   - [ ] /health and /metrics endpoints working
+   - [ ] README with architecture diagram
+   - [ ] ARCHITECTURE.md included
+
+2. Capture demo screenshots:
+   - Swagger UI with JWT auth
+   - RabbitMQ Management UI showing queues
+   - DB tables with data
+   - Frontend showing reports
+   - Logs showing message flow
+
+3. Prepare 10-minute video:
+   - 3 min: Introduction + technical challenges solved
+   - 7 min: End-to-end demo:
+     * Start Docker Compose
+     * Seed data
+     * Show RabbitMQ queues
+     * Show DB data
+     * Login via Swagger
+     * Call report endpoints
+     * Show frontend
+     * Demonstrate retry/DLQ (optional)
+
+4. Final git commit:
+   git add .
+   git commit -m "Complete Web Analytics implementation with all bonuses"
+   git tag v1.0.0
+
+Important Commands Summary
+--------------------------
+# Solution and projects
+dotnet new sln -n WebAnalytics
+dotnet new webapi -n WebAnalytics.Api
+dotnet new worker -n WebAnalytics.Worker
+dotnet new classlib -n WebAnalytics.Shared
+dotnet new xunit -n WebAnalytics.Tests
+dotnet sln add WebAnalytics.Api WebAnalytics.Worker WebAnalytics.Shared WebAnalytics.Tests
+
+# Angular frontend
+ng new WebAnalytics.Frontend --routing --style=css --skip-git
+
+# Project references
+dotnet add WebAnalytics.Api reference WebAnalytics.Shared
+dotnet add WebAnalytics.Worker reference WebAnalytics.Shared
+dotnet add WebAnalytics.Tests reference WebAnalytics.Api WebAnalytics.Worker WebAnalytics.Shared
+
+# NuGet packages
+dotnet add WebAnalytics.Api package RabbitMQ.Client
+dotnet add WebAnalytics.Worker package RabbitMQ.Client
+dotnet add WebAnalytics.Api package Microsoft.EntityFrameworkCore.SqlServer
+dotnet add WebAnalytics.Api package Microsoft.EntityFrameworkCore.Design
+dotnet add WebAnalytics.Api package Microsoft.EntityFrameworkCore.Tools
+dotnet add WebAnalytics.Worker package Microsoft.EntityFrameworkCore.SqlServer
+dotnet add WebAnalytics.Api package Microsoft.AspNetCore.Authentication.JwtBearer
+dotnet add WebAnalytics.Api package Swashbuckle.AspNetCore
+dotnet add WebAnalytics.Api package Serilog.AspNetCore
+dotnet add WebAnalytics.Api package AspNetCore.HealthChecks.UI
+dotnet add WebAnalytics.Api package AspNetCore.HealthChecks.RabbitMQ
+dotnet add WebAnalytics.Api package AspNetCore.HealthChecks.SqlServer
+dotnet add WebAnalytics.Api package prometheus-net.AspNetCore
+dotnet add WebAnalytics.Tests package xunit Moq FluentAssertions
+
+# Migrations
+dotnet ef migrations add InitDb -p WebAnalytics.Api -s WebAnalytics.Api
+dotnet ef database update -p WebAnalytics.Api -s WebAnalytics.Api
+
+# Docker
+docker compose up -d
+docker compose build --no-cache
+docker compose logs -f api
+docker compose logs -f worker
+docker compose logs -f rabbitmq
+docker compose ps
+
+# Testing
+dotnet test WebAnalytics.Tests
+
+# Frontend
+cd WebAnalytics.Frontend
+ng serve
+ng build
+
+# Seed data
+./scripts/seed.sh
+curl -X POST http://localhost:5000/api/analytics/ingest -H "Content-Type: application/json" -d @seed/ga/sample1.json
+
+# Health checks
+curl http://localhost:5000/health
+curl http://localhost:5000/metrics
+
+Final Notes
+-----------
+- Follow the plan step-by-step, verifying each phase before moving to the next
+- Use RabbitMQ as it fulfills the requirement and supports DLQ/retry patterns easily
+- Keep commits granular and document each step
+- Test each component independently before integration
+- Ensure all bonuses are implemented and tested
+- Create comprehensive documentation for reviewers to reproduce results
+- The architecture diagram in README is mandatory (bonus requirement)
+
