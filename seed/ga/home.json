@@ -1,0 +1,16 @@
+[
+  {
+    "date": "2025-10-20",
+    "page": "/home",
+    "users": 120,
+    "sessions": 150,
+    "views": 310
+  },
+  {
+    "date": "2025-10-21",
+    "page": "/home",
+    "users": 135,
+    "sessions": 165,
+    "views": 340
+  }
+]

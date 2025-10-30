@@ -1,0 +1,14 @@
+[
+  {
+    "date": "2025-10-20",
+    "page": "/products",
+    "performanceScore": 0.85,
+    "LCP_ms": 2800
+  },
+  {
+    "date": "2025-10-21",
+    "page": "/products",
+    "performanceScore": 0.87,
+    "LCP_ms": 2650
+  }
+]
