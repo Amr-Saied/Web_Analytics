@@ -1,18 +1,41 @@
 using Microsoft.EntityFrameworkCore;
+using Serilog;
 using WebAnalytics.Shared.Data;
 using WebAnalytics.Worker;
 
-var builder = Host.CreateApplicationBuilder(args);
+try
+{
+    var builder = Host.CreateApplicationBuilder(args);
 
-// Add DbContext
-builder.Services.AddDbContext<WebAnalyticsDbContext>(options =>
-    options.UseSqlServer(
-        builder.Configuration.GetConnectionString("DefaultConnection"),
-        b => b.MigrationsAssembly("WebAnalytics.Api")
-    )
-);
+    // Configure Serilog - reads from appsettings.json
+    // Use the builder's configuration to set up Serilog
+    Log.Logger = new LoggerConfiguration()
+        .ReadFrom.Configuration(builder.Configuration)
+        .Enrich.FromLogContext()
+        .CreateLogger();
 
-builder.Services.AddHostedService<Worker>();
+    builder.Services.AddSerilog();
 
-var host = builder.Build();
-host.Run();
+    Log.Information("Starting Web Analytics Worker");
+
+    // Add DbContext
+    builder.Services.AddDbContext<WebAnalyticsDbContext>(options =>
+        options.UseSqlServer(
+            builder.Configuration.GetConnectionString("DefaultConnection"),
+            b => b.MigrationsAssembly("WebAnalytics.Api")
+        )
+    );
+
+    builder.Services.AddHostedService<Worker>();
+
+    var host = builder.Build();
+    host.Run();
+}
+catch (Exception ex)
+{
+    Log.Fatal(ex, "Worker terminated unexpectedly");
+}
+finally
+{
+    Log.CloseAndFlush();
+}
