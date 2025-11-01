@@ -20,6 +20,7 @@ public class RabbitMQPublisher : IRabbitMQPublisher, IAsyncDisposable
     private const string ExchangeName = "analytics.raw";
     private const string QueueName = "analytics.raw.q";
     private const string RoutingKey = "analytics.raw";
+    private const string DlqQueueName = "analytics.dlq";
 
     public RabbitMQPublisher(IConnectionFactory connectionFactory)
     {
@@ -67,13 +68,29 @@ public class RabbitMQPublisher : IRabbitMQPublisher, IAsyncDisposable
                 cancellationToken: cancellationToken
             );
 
-            // Declare queue
+            // Declare Dead Letter Queue (DLQ) first
+            await _channel.QueueDeclareAsync(
+                queue: DlqQueueName,
+                durable: true,
+                exclusive: false,
+                autoDelete: false,
+                arguments: null,
+                cancellationToken: cancellationToken
+            );
+
+            // Declare main queue with DLQ configuration
+            var queueArgs = new Dictionary<string, object?>
+            {
+                { "x-dead-letter-exchange", "" },
+                { "x-dead-letter-routing-key", DlqQueueName }
+            };
+
             await _channel.QueueDeclareAsync(
                 queue: QueueName,
                 durable: true,
                 exclusive: false,
                 autoDelete: false,
-                arguments: null,
+                arguments: queueArgs,
                 cancellationToken: cancellationToken
             );
 
@@ -86,9 +103,10 @@ public class RabbitMQPublisher : IRabbitMQPublisher, IAsyncDisposable
             );
 
             Log.Information(
-                "RabbitMQ exchange '{ExchangeName}' and queue '{QueueName}' declared",
+                "RabbitMQ exchange '{ExchangeName}', queue '{QueueName}', and DLQ '{DlqQueueName}' declared",
                 ExchangeName,
-                QueueName
+                QueueName,
+                DlqQueueName
             );
         }
         finally
