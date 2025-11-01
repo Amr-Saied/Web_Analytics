@@ -8,15 +8,15 @@ namespace WebAnalytics.Api.Services;
 
 public interface IRabbitMQPublisher
 {
-    void PublishAnalyticsData(AnalyticsDataDto data);
+    Task PublishAnalyticsDataAsync(AnalyticsDataDto data);
 }
 
-public class RabbitMQPublisher : IRabbitMQPublisher, IDisposable
+public class RabbitMQPublisher : IRabbitMQPublisher, IAsyncDisposable
 {
     private readonly IConnectionFactory _connectionFactory;
     private IConnection? _connection;
-    private IModel? _channel;
-    private readonly object _lock = new object();
+    private IChannel? _channel;
+    private readonly SemaphoreSlim _lock = new SemaphoreSlim(1, 1);
     private const string ExchangeName = "analytics.raw";
     private const string QueueName = "analytics.raw.q";
     private const string RoutingKey = "analytics.raw";
@@ -27,14 +27,15 @@ public class RabbitMQPublisher : IRabbitMQPublisher, IDisposable
         // Lazy initialization - don't connect until first publish
     }
 
-    private void EnsureConnected()
+    private async Task EnsureConnectedAsync(CancellationToken cancellationToken = default)
     {
         if (_connection != null && _connection.IsOpen && _channel != null && _channel.IsOpen)
         {
             return;
         }
 
-        lock (_lock)
+        await _lock.WaitAsync(cancellationToken);
+        try
         {
             if (_connection != null && _connection.IsOpen && _channel != null && _channel.IsOpen)
             {
@@ -42,34 +43,47 @@ public class RabbitMQPublisher : IRabbitMQPublisher, IDisposable
             }
 
             // Close existing connections if they exist but are not open
-            _channel?.Close();
-            _channel?.Dispose();
-            _connection?.Close();
-            _connection?.Dispose();
+            if (_channel != null)
+            {
+                await _channel.CloseAsync(cancellationToken);
+                await _channel.DisposeAsync();
+            }
+            if (_connection != null)
+            {
+                await _connection.CloseAsync(cancellationToken);
+                await _connection.DisposeAsync();
+            }
 
             // Create new connection (with timeout handled by ConnectionFactory configuration)
-            _connection = _connectionFactory.CreateConnection();
-            _channel = _connection.CreateModel();
+            _connection = await _connectionFactory.CreateConnectionAsync(cancellationToken);
+            _channel = await _connection.CreateChannelAsync(cancellationToken: cancellationToken);
 
             // Declare exchange
-            _channel.ExchangeDeclare(
+            await _channel.ExchangeDeclareAsync(
                 exchange: ExchangeName,
                 type: ExchangeType.Direct,
                 durable: true,
-                autoDelete: false
+                autoDelete: false,
+                cancellationToken: cancellationToken
             );
 
             // Declare queue
-            _channel.QueueDeclare(
+            await _channel.QueueDeclareAsync(
                 queue: QueueName,
                 durable: true,
                 exclusive: false,
                 autoDelete: false,
-                arguments: null
+                arguments: null,
+                cancellationToken: cancellationToken
             );
 
             // Bind queue to exchange
-            _channel.QueueBind(queue: QueueName, exchange: ExchangeName, routingKey: RoutingKey);
+            await _channel.QueueBindAsync(
+                queue: QueueName,
+                exchange: ExchangeName,
+                routingKey: RoutingKey,
+                cancellationToken: cancellationToken
+            );
 
             Log.Information(
                 "RabbitMQ exchange '{ExchangeName}' and queue '{QueueName}' declared",
@@ -77,14 +91,18 @@ public class RabbitMQPublisher : IRabbitMQPublisher, IDisposable
                 QueueName
             );
         }
+        finally
+        {
+            _lock.Release();
+        }
     }
 
-    public void PublishAnalyticsData(AnalyticsDataDto data)
+    public async Task PublishAnalyticsDataAsync(AnalyticsDataDto data)
     {
         try
         {
             // Ensure connection is established (lazy initialization)
-            EnsureConnected();
+            await EnsureConnectedAsync();
 
             if (_channel == null || !_channel.IsOpen)
             {
@@ -94,19 +112,22 @@ public class RabbitMQPublisher : IRabbitMQPublisher, IDisposable
             var json = JsonSerializer.Serialize(data);
             var body = Encoding.UTF8.GetBytes(json);
 
-            var properties = _channel.CreateBasicProperties();
-            properties.Persistent = true; // Make message persistent
-            properties.Timestamp = new AmqpTimestamp(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-            properties.MessageId = Guid.NewGuid().ToString();
-            properties.Headers = new Dictionary<string, object>
+            var properties = new BasicProperties
             {
-                { "source", "WebAnalytics.API" },
-                { "content-type", "application/json" }
+                Persistent = true, // Make message persistent
+                Timestamp = new AmqpTimestamp(DateTimeOffset.UtcNow.ToUnixTimeSeconds()),
+                MessageId = Guid.NewGuid().ToString(),
+                Headers = new Dictionary<string, object?>
+                {
+                    { "source", "WebAnalytics.API" },
+                    { "content-type", "application/json" }
+                }
             };
 
-            _channel.BasicPublish(
+            await _channel.BasicPublishAsync(
                 exchange: ExchangeName,
                 routingKey: RoutingKey,
+                mandatory: false,
                 basicProperties: properties,
                 body: body
             );
@@ -130,14 +151,29 @@ public class RabbitMQPublisher : IRabbitMQPublisher, IDisposable
         }
     }
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
-        lock (_lock)
+        await _lock.WaitAsync();
+        try
         {
-            _channel?.Close();
-            _channel?.Dispose();
-            _connection?.Close();
-            _connection?.Dispose();
+            if (_channel != null)
+            {
+                await _channel.CloseAsync();
+                await _channel.DisposeAsync();
+            }
+
+            if (_connection != null)
+            {
+                await _connection.CloseAsync();
+                await _connection.DisposeAsync();
+            }
+
+            _lock.Dispose();
+        }
+        catch
+        {
+            _lock.Release();
+            throw;
         }
     }
 }

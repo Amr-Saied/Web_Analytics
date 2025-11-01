@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Serilog;
 using WebAnalytics.Api.Services;
 using WebAnalytics.Api.Services.Adapters;
 using WebAnalytics.Shared.DTOs;
@@ -13,21 +14,18 @@ public class AnalyticsController : ControllerBase
     private readonly PageSpeedInsightsAdapter _psiAdapter;
     private readonly AnalyticsDataCombiner _combiner;
     private readonly IRabbitMQPublisher _publisher;
-    private readonly ILogger<AnalyticsController> _logger;
 
     public AnalyticsController(
         GoogleAnalyticsAdapter gaAdapter,
         PageSpeedInsightsAdapter psiAdapter,
         AnalyticsDataCombiner combiner,
-        IRabbitMQPublisher publisher,
-        ILogger<AnalyticsController> logger
+        IRabbitMQPublisher publisher
     )
     {
         _gaAdapter = gaAdapter;
         _psiAdapter = psiAdapter;
         _combiner = combiner;
         _publisher = publisher;
-        _logger = logger;
     }
 
     /// <summary>
@@ -40,7 +38,7 @@ public class AnalyticsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status202Accepted)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-    public IActionResult Ingest([FromBody] IngestRequestDto request)
+    public async Task<IActionResult> Ingest([FromBody] IngestRequestDto request)
     {
         try
         {
@@ -65,7 +63,7 @@ public class AnalyticsController : ControllerBase
             try
             {
                 gaDto = _gaAdapter.ParseFromJson(request.GaDataJson);
-                _logger.LogInformation(
+                Log.Information(
                     "GA Adapter parsed: Page={Page}, Date={Date}, Users={Users}, Sessions={Sessions}, Views={Views}",
                     gaDto.Page,
                     gaDto.Date,
@@ -76,7 +74,7 @@ public class AnalyticsController : ControllerBase
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to parse GA JSON");
+                Log.Warning(ex, "Failed to parse GA JSON");
                 return BadRequest(new { error = "Invalid GA JSON format", message = ex.Message });
             }
 
@@ -85,7 +83,7 @@ public class AnalyticsController : ControllerBase
             try
             {
                 psiDto = _psiAdapter.ParseFromJson(request.PsiDataJson);
-                _logger.LogInformation(
+                Log.Information(
                     "PSI Adapter parsed: Page={Page}, Date={Date}, PerformanceScore={Score}, LCP_ms={LCP}",
                     psiDto.Page,
                     psiDto.Date,
@@ -95,7 +93,7 @@ public class AnalyticsController : ControllerBase
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to parse PSI JSON");
+                Log.Warning(ex, "Failed to parse PSI JSON");
                 return BadRequest(new { error = "Invalid PSI JSON format", message = ex.Message });
             }
 
@@ -104,7 +102,7 @@ public class AnalyticsController : ControllerBase
             try
             {
                 combinedData = _combiner.Combine(gaDto, psiDto);
-                _logger.LogInformation(
+                Log.Information(
                     "Combiner merged data: Page={Page}, Date={Date}",
                     combinedData.Page,
                     combinedData.Date
@@ -112,14 +110,14 @@ public class AnalyticsController : ControllerBase
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to combine GA and PSI data");
+                Log.Warning(ex, "Failed to combine GA and PSI data");
                 return BadRequest(new { error = "Failed to combine data", message = ex.Message });
             }
 
             // 5. Publish combined data to RabbitMQ
-            _publisher.PublishAnalyticsData(combinedData);
+            await _publisher.PublishAnalyticsDataAsync(combinedData);
 
-            _logger.LogInformation(
+            Log.Information(
                 "Successfully published combined analytics data to RabbitMQ: Page={Page}, Date={Date}",
                 combinedData.Page,
                 combinedData.Date
@@ -129,7 +127,7 @@ public class AnalyticsController : ControllerBase
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error ingesting analytics data");
+            Log.Error(ex, "Error ingesting analytics data");
             return StatusCode(500, new { error = "Internal server error", message = ex.Message });
         }
     }
