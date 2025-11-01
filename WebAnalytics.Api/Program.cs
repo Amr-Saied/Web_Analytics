@@ -1,10 +1,14 @@
 using System.Text;
+using System.Text.Json;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using RabbitMQ.Client;
 using Serilog;
+using WebAnalytics.Api.HealthChecks;
 using WebAnalytics.Api.Services;
 using WebAnalytics.Api.Services.Adapters;
 using WebAnalytics.Shared.Data;
@@ -129,7 +133,33 @@ try
     builder.Services.AddSingleton<IRabbitMQPublisher, RabbitMQPublisher>();
     builder.Services.AddScoped<IUserService, UserService>();
 
+    // Register health checks (scalable architecture - add more checks here as needed)
+    builder
+        .Services.AddHealthChecks()
+        .AddCheck<DatabaseHealthCheck>("database", tags: new[] { "db", "sql", "ready" })
+        .AddCheck<RabbitMQHealthCheck>("rabbitmq", tags: new[] { "messaging", "ready" });
+    // Future expansions can be added here:
+    // .AddCheck<DiskSpaceHealthCheck>("diskspace", tags: new[] { "infrastructure" })
+    // .AddCheck<MemoryHealthCheck>("memory", tags: new[] { "infrastructure" })
+
     var app = builder.Build();
+
+    // Apply database migrations automatically on startup
+    Log.Information("Applying database migrations...");
+    using (var scope = app.Services.CreateScope())
+    {
+        var context = scope.ServiceProvider.GetRequiredService<WebAnalyticsDbContext>();
+        try
+        {
+            context.Database.Migrate();
+            Log.Information("Database migrations applied successfully");
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Error applying database migrations");
+            throw;
+        }
+    }
 
     // Configure the HTTP request pipeline.
     if (app.Environment.IsDevelopment())
@@ -142,6 +172,45 @@ try
 
     app.UseAuthentication();
     app.UseAuthorization();
+
+    // Health check endpoints (scalable - add more endpoints as needed)
+    // Simple endpoint for Docker healthcheck (returns 200/503)
+    app.MapHealthChecks("/health");
+
+    // Detailed JSON endpoint for monitoring and debugging
+    app.MapHealthChecks(
+        "/health/detail",
+        new HealthCheckOptions
+        {
+            ResponseWriter = async (context, report) =>
+            {
+                context.Response.ContentType = "application/json";
+                var result = JsonSerializer.Serialize(
+                    new
+                    {
+                        status = report.Status.ToString(),
+                        timestamp = DateTime.UtcNow,
+                        totalDuration = report.TotalDuration.TotalMilliseconds,
+                        checks = report.Entries.Select(e => new
+                        {
+                            name = e.Key,
+                            status = e.Value.Status.ToString(),
+                            description = e.Value.Description,
+                            duration = e.Value.Duration.TotalMilliseconds,
+                            exception = e.Value.Exception?.Message,
+                            tags = e.Value.Tags
+                        })
+                    },
+                    new JsonSerializerOptions { WriteIndented = true }
+                );
+                await context.Response.WriteAsync(result);
+            }
+        }
+    );
+
+    // Future: Add readiness and liveness probes for Kubernetes
+    // app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") });
+    // app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
 
     app.MapControllers();
 

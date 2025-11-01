@@ -1,0 +1,49 @@
+# Build outputs
+**/bin/
+**/obj/
+**/out/
+
+# IDE
+**/.vs/
+**/.vscode/
+**/.idea/
+*.user
+*.suo
+
+# Logs
+**/logs/
+*.log
+
+# Node modules (if frontend added later)
+**/node_modules/
+
+# Git
+.git/
+.gitignore
+.gitattributes
+
+# Documentation
+**/*.md
+!README.md
+
+# Test results
+**/TestResults/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Temporary files
+**/tmp/
+**/.tmp/
+
+# Package files
+*.nupkg
+
+# Database files
+*.mdf
+*.ldf
+
+# User secrets
+**/secrets.json
+

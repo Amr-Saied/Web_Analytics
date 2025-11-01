@@ -4,14 +4,15 @@ Web Analytics Data Aggregator — Enhanced Implementation Plan (With All Bonuses
 ## PROGRESS STATUS (Last Updated: 2025-11-01)
 ✅ **Phase 1** - Project Scaffolding: COMPLETED
 ✅ **Phase 2** - Define Models & EF Core: COMPLETED
-⏸️ **Phase 3** - RabbitMQ & Docker Compose: DEFERRED (will do after code is built)
+✅ **Phase 3** - Docker Compose & Healthchecks: COMPLETED ⭐
 ✅ **Phase 4** - Mock Data & Seeding: COMPLETED
 ✅ **Phase 5** - Producer (API) Setup: COMPLETED
 ✅ **Phase 6** - Consumer (Worker) Setup: COMPLETED
 ✅ **Phase 7** - Aggregation & Persistence: COMPLETED
-✅ **Phase 8** - Auth & Reporting APIs: COMPLETED ⭐
-⏳ **Phase 9** - Health Checks & Metrics: NEXT UP
-⏳ **Phase 10+** - Remaining phases: PENDING
+✅ **Phase 8** - Auth & Reporting APIs: COMPLETED
+✅ **Phase 9** - Health Checks (Basic): COMPLETED
+⏳ **Phase 10** - Unit Tests: NEXT UP (BONUS)
+⏳ **Phase 11+** - Remaining phases: PENDING
 
 Context & Goals
 ---------------
@@ -204,38 +205,79 @@ PHASE 2 — Define Models & EF Core (commands & migrations) ✅ COMPLETED
 4. Verify migration files created:
    ls WebAnalytics.Api/Migrations/
 
-PHASE 3 — RabbitMQ & Docker Compose Setup (commands + files)
--------------------------------------------------------------
-1. Create docker-compose.yml with:
-   - Services: api, worker, rabbitmq (rabbitmq:3-management), db (mssql or postgres)
-   - Healthchecks for all services
-   - Wait-for scripts for DB and RabbitMQ readiness
-   - Environment variables for connection strings
-   - Depends_on with healthcheck conditions
-   - Restart policies (always or on-failure)
-   - Ports: RabbitMQ 5672, 15672; DB ports; API port 5000/5001
+PHASE 3 — Docker Compose & Healthchecks ✅ COMPLETED (with Phase 9 Basic Health)
+---------------------------------------------------------------------------------
+✅ **Dockerfiles Created:**
+   - WebAnalytics.Api/Dockerfile (multi-stage build, includes curl for healthcheck)
+   - WebAnalytics.Worker/Dockerfile (multi-stage build, optimized runtime)
+   - .dockerignore (excludes bin, obj, logs, node_modules, etc.)
 
-2. Create wait-for scripts:
-   - wait-for/docker-wait-for-it.sh (for Linux/Mac)
-   - wait-for/docker-wait-for-it.ps1 (for Windows)
-   - Scripts should check DB and RabbitMQ health before starting API/Worker
+✅ **docker-compose.yml Configuration:**
+   - 4 services: sqlserver, rabbitmq, api, worker
+   - SQL Server 2022 Express with persistent volume
+   - RabbitMQ 3 Management with persistent volume
+   - Network: webanalytics-network (bridge driver)
+   - Volumes: sqlserver-data, rabbitmq-data (persistent storage)
 
-3. Create RabbitMQ initialization script:
-   - infra/rabbitmq/init-rabbitmq.sh or .ps1
-   - Create exchange: analytics.raw (direct)
-   - Create queue: analytics.raw.q
-   - Bind queue to exchange
-   - Create DLQ: analytics.dlq
-   - Configure DLQ routing (x-dead-letter-exchange, x-dead-letter-routing-key)
+✅ **Service Healthchecks (Bonus Feature):**
+   - SQL Server: sqlcmd connection test with 60s start_period
+   - RabbitMQ: rabbitmq-diagnostics ping with 10s start_period
+   - API: curl to /health endpoint with 40s start_period
+   - Proper timing: interval 10s, timeout 5s, retries 10
 
-4. Test Docker Compose setup:
-   docker compose up -d
-   docker compose ps
-   docker compose logs -f rabbitmq
+✅ **Service Dependencies:**
+   - API depends_on: sqlserver (healthy), rabbitmq (healthy)
+   - Worker depends_on: sqlserver (healthy), rabbitmq (healthy), api (healthy)
+   - Ensures correct startup order
 
-5. Verify RabbitMQ Management UI:
-   - Access: http://localhost:15672 (user: guest / pass: guest)
-   - Verify exchanges and queues exist
+✅ **Environment Configuration:**
+   - Connection strings with container hostnames (sqlserver, rabbitmq)
+   - JWT settings passed via environment variables
+   - RabbitMQ credentials configured
+   - ASPNETCORE_URLS set to http://+:80
+
+✅ **Auto-Migration on Startup:**
+   - API applies EF Core migrations automatically on startup
+   - Database schema created in container on first run
+   - No manual migration steps needed
+
+✅ **Restart Policies:**
+   - All services: restart: unless-stopped
+   - Automatic recovery from crashes
+
+✅ **Port Mappings:**
+   - API: 5000:80 (Swagger accessible at http://localhost:5000/swagger)
+   - SQL Server: 1433:1433
+   - RabbitMQ: 5672:5672 (AMQP), 15672:15672 (Management UI)
+
+✅ **Health Check Architecture (Scalable):**
+   - WebAnalytics.Api/HealthChecks/DatabaseHealthCheck.cs
+   - WebAnalytics.Api/HealthChecks/RabbitMQHealthCheck.cs
+   - Registered in Program.cs with tags (db, messaging, ready)
+   - Endpoints: /health (simple), /health/detail (detailed JSON)
+   - Extensible: can add more health checks without structural changes
+
+✅ **Testing & Verification:**
+   - docker-compose build completed successfully
+   - All 4 services started and healthy
+   - Health endpoints working (database + rabbitmq checks passing)
+   - End-to-end flow tested: register → login → ingest → worker processes → reports
+   - Data persists in containers (verified via reports)
+   - RabbitMQ queues created automatically (analytics.raw.q, analytics.dlq)
+   - Swagger UI accessible and functional
+
+**Files Created:**
+   - docker-compose.yml (120 lines)
+   - WebAnalytics.Api/Dockerfile (40 lines)
+   - WebAnalytics.Worker/Dockerfile (32 lines)
+   - .dockerignore (50 lines)
+   - WebAnalytics.Api/HealthChecks/DatabaseHealthCheck.cs
+   - WebAnalytics.Api/HealthChecks/RabbitMQHealthCheck.cs
+
+**Files Modified:**
+   - WebAnalytics.Api/Program.cs (added health checks registration + auto-migration)
+
+**Key Achievement:** Production-ready Docker Compose setup with healthchecks and automatic database initialization! 🐳
 
 PHASE 4 — Mock Data & Seeding (commands) ✅ COMPLETED
 ----------------------------------------
