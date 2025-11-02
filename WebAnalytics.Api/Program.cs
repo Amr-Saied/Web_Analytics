@@ -38,7 +38,7 @@ try
             policy =>
             {
                 policy
-                    .WithOrigins("http://localhost:4200") // Angular dev server
+                    .WithOrigins("http://localhost:4200", "http://localhost") // Angular dev server and Docker frontend
                     .AllowAnyHeader()
                     .AllowAnyMethod()
                     .AllowCredentials();

@@ -1,5 +1,6 @@
 export const environment = {
   production: true,
-  apiUrl: '' // Use relative URL since nginx proxies /api to backend
+  // Empty API URL for Docker: Nginx will proxy /api requests to the backend container
+  // For AWS/external deployments, replace with your actual API URL (e.g., 'https://api.example.com')
+  apiUrl: '',
 };
-
