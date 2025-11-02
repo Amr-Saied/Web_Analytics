@@ -1,0 +1,55 @@
+<div class="reports-container">
+  <div class="reports-header">
+    <h1>Analytics Overview</h1>
+    <p class="subtitle">Summary of all analytics data across all pages and dates</p>
+  </div>
+
+  <div *ngIf="isLoading" class="loading-container">
+    <div class="loading-spinner"></div>
+    <p>Loading overview data...</p>
+  </div>
+
+  <div *ngIf="error && !isLoading" class="error-container">
+    <p class="error-text">{{ error }}</p>
+    <button class="btn-secondary" (click)="loadOverview()">Retry</button>
+  </div>
+
+  <div *ngIf="report && !isLoading && !error" class="metrics-grid">
+    <div class="metric-card">
+      <div class="metric-header">
+        <h3>Total Users</h3>
+      </div>
+      <div class="metric-value">
+        {{ formatNumber(report.totalUsers) }}
+      </div>
+    </div>
+
+    <div class="metric-card">
+      <div class="metric-header">
+        <h3>Total Sessions</h3>
+      </div>
+      <div class="metric-value">
+        {{ formatNumber(report.totalSessions) }}
+      </div>
+    </div>
+
+    <div class="metric-card">
+      <div class="metric-header">
+        <h3>Total Views</h3>
+      </div>
+      <div class="metric-value">
+        {{ formatNumber(report.totalViews) }}
+      </div>
+    </div>
+
+    <div class="metric-card">
+      <div class="metric-header">
+        <h3>Average Performance</h3>
+      </div>
+      <div class="metric-value">
+        {{ formatPercentage(report.avgPerformance) }}
+      </div>
+    </div>
+  </div>
+</div>
+

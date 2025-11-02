@@ -30,6 +30,22 @@ try
     builder.Services.AddControllers();
     builder.Services.AddEndpointsApiExplorer();
 
+    // Configure CORS for frontend access
+    builder.Services.AddCors(options =>
+    {
+        options.AddPolicy(
+            "AllowFrontend",
+            policy =>
+            {
+                policy
+                    .WithOrigins("http://localhost:4200") // Angular dev server
+                    .AllowAnyHeader()
+                    .AllowAnyMethod()
+                    .AllowCredentials();
+            }
+        );
+    });
+
     // Configure Swagger with JWT support
     builder.Services.AddSwaggerGen(options =>
     {
@@ -171,6 +187,9 @@ try
     }
 
     app.UseHttpsRedirection();
+
+    // Enable CORS (must be before UseAuthentication/UseAuthorization)
+    app.UseCors("AllowFrontend");
 
     // Enable Prometheus metrics
     // This exposes /metrics endpoint and tracks HTTP requests automatically

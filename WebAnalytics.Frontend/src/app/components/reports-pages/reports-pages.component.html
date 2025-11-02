@@ -1,0 +1,54 @@
+<div class="reports-container">
+  <div class="reports-header">
+    <h1>Page Analytics</h1>
+    <p class="subtitle">Detailed statistics grouped by page</p>
+  </div>
+
+  <div *ngIf="isLoading" class="loading-container">
+    <div class="loading-spinner"></div>
+    <p>Loading page data...</p>
+  </div>
+
+  <div *ngIf="error && !isLoading" class="error-container">
+    <p class="error-text">{{ error }}</p>
+    <button class="btn-secondary" (click)="loadPages()">Retry</button>
+  </div>
+
+  <div *ngIf="pages.length > 0 && !isLoading && !error" class="table-container">
+    <table class="reports-table">
+      <thead>
+        <tr>
+          <th (click)="onSort('page')" class="sortable">
+            Page {{ getSortIcon('page') }}
+          </th>
+          <th (click)="onSort('totalUsers')" class="sortable">
+            Total Users {{ getSortIcon('totalUsers') }}
+          </th>
+          <th (click)="onSort('totalSessions')" class="sortable">
+            Total Sessions {{ getSortIcon('totalSessions') }}
+          </th>
+          <th (click)="onSort('totalViews')" class="sortable">
+            Total Views {{ getSortIcon('totalViews') }}
+          </th>
+          <th (click)="onSort('avgPerformance')" class="sortable">
+            Avg Performance {{ getSortIcon('avgPerformance') }}
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr *ngFor="let page of pages">
+          <td class="page-name">{{ page.page }}</td>
+          <td>{{ formatNumber(page.totalUsers) }}</td>
+          <td>{{ formatNumber(page.totalSessions) }}</td>
+          <td>{{ formatNumber(page.totalViews) }}</td>
+          <td>{{ formatPercentage(page.avgPerformance) }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div *ngIf="pages.length === 0 && !isLoading && !error" class="empty-state">
+    <p>No page data available.</p>
+  </div>
+</div>
+

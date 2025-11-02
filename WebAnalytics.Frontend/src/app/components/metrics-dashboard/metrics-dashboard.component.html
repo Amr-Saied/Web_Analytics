@@ -1,0 +1,123 @@
+<div class="metrics-container">
+  <div class="metrics-header">
+    <div>
+      <h1>System Metrics</h1>
+      <p class="subtitle">Real-time performance and message processing statistics</p>
+    </div>
+    <div *ngIf="metrics?.timestamp" class="timestamp">
+      Last updated: {{ getTimestamp() }}
+    </div>
+  </div>
+
+  <div *ngIf="isLoading" class="loading-container">
+    <div class="loading-spinner"></div>
+    <p>Loading metrics...</p>
+  </div>
+
+  <div *ngIf="error && !isLoading" class="error-container">
+    <p class="error-text">{{ error }}</p>
+    <button class="btn-secondary" (click)="loadMetrics()">Retry</button>
+  </div>
+
+  <div *ngIf="metrics && !isLoading && !error">
+    <!-- Messages Section -->
+    <div class="section">
+      <h2 class="section-title">Message Statistics</h2>
+      <div class="metrics-grid">
+        <div class="metric-card">
+          <div class="metric-header">
+            <h3>Messages Published</h3>
+          </div>
+          <div class="metric-value-large">
+            {{ formatNumber(metrics.messages.published.total) }}
+          </div>
+          <div class="metric-details">
+            <span class="success">✓ {{ formatNumber(metrics.messages.published.success) }} success</span>
+            <span class="failed">✗ {{ formatNumber(metrics.messages.published.failed) }} failed</span>
+          </div>
+        </div>
+
+        <div class="metric-card">
+          <div class="metric-header">
+            <h3>Messages Consumed</h3>
+          </div>
+          <div class="metric-value-large">
+            {{ formatNumber(metrics.messages.consumed) }}
+          </div>
+        </div>
+
+        <div class="metric-card">
+          <div class="metric-header">
+            <h3>Messages Failed</h3>
+          </div>
+          <div class="metric-value-large">
+            {{ formatNumber(metrics.messages.failed.total) }}
+          </div>
+          <div class="metric-details">
+            <div>DB Error: {{ formatNumber(metrics.messages.failed.dbError) }}</div>
+            <div>JSON Error: {{ formatNumber(metrics.messages.failed.jsonError) }}</div>
+            <div>Max Retries: {{ formatNumber(metrics.messages.failed.maxRetries) }}</div>
+            <div>Unexpected: {{ formatNumber(metrics.messages.failed.unexpected) }}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Performance Section -->
+    <div class="section">
+      <h2 class="section-title">Performance Metrics</h2>
+      <div class="metrics-grid">
+        <div class="metric-card">
+          <div class="metric-header">
+            <h3>Database Operations</h3>
+            <span class="count-badge">{{ formatNumber(metrics.performance.dbOperation.count) }} operations</span>
+          </div>
+          <div class="performance-stats">
+            <div class="stat-item">
+              <span class="stat-label">Average:</span>
+              <span class="stat-value">{{ formatDuration(metrics.performance.dbOperation.avgMs) }}</span>
+            </div>
+            <div class="stat-item">
+              <span class="stat-label">P50:</span>
+              <span class="stat-value">{{ formatDuration(metrics.performance.dbOperation.p50Ms) }}</span>
+            </div>
+            <div class="stat-item">
+              <span class="stat-label">P95:</span>
+              <span class="stat-value">{{ formatDuration(metrics.performance.dbOperation.p95Ms) }}</span>
+            </div>
+            <div class="stat-item">
+              <span class="stat-label">P99:</span>
+              <span class="stat-value">{{ formatDuration(metrics.performance.dbOperation.p99Ms) }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="metric-card">
+          <div class="metric-header">
+            <h3>Message Processing</h3>
+            <span class="count-badge">{{ formatNumber(metrics.performance.messageProcessing.count) }} processed</span>
+          </div>
+          <div class="performance-stats">
+            <div class="stat-item">
+              <span class="stat-label">Average:</span>
+              <span class="stat-value">{{ formatDuration(metrics.performance.messageProcessing.avgMs) }}</span>
+            </div>
+            <div class="stat-item">
+              <span class="stat-label">P50:</span>
+              <span class="stat-value">{{ formatDuration(metrics.performance.messageProcessing.p50Ms) }}</span>
+            </div>
+            <div class="stat-item">
+              <span class="stat-label">P95:</span>
+              <span class="stat-value">{{ formatDuration(metrics.performance.messageProcessing.p95Ms) }}</span>
+            </div>
+            <div class="stat-item">
+              <span class="stat-label">P99:</span>
+              <span class="stat-value">{{ formatDuration(metrics.performance.messageProcessing.p99Ms) }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+

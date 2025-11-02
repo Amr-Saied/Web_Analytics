@@ -1,0 +1,22 @@
+<div class="app-container">
+  <nav class="navbar" *ngIf="authService.isAuthenticated()">
+    <div class="nav-content">
+      <div class="nav-brand">
+        <h2>Web Analytics</h2>
+      </div>
+      <div class="nav-links">
+        <a routerLink="/reports/overview" routerLinkActive="active">Overview</a>
+        <a routerLink="/reports/pages" routerLinkActive="active">Pages</a>
+        <a routerLink="/metrics" routerLinkActive="active">Metrics</a>
+      </div>
+      <div class="nav-user">
+        <span class="user-email">{{ authService.userEmail() }}</span>
+        <button class="btn-logout" (click)="logout()">Logout</button>
+      </div>
+    </div>
+  </nav>
+
+  <main class="main-content">
+    <router-outlet></router-outlet>
+  </main>
+</div>

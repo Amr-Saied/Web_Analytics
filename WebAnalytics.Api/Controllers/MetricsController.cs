@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Serilog;
 using WebAnalytics.Api.Services;
@@ -8,6 +9,7 @@ namespace WebAnalytics.Api.Controllers;
 /// <summary>
 /// Controller for exposing metrics in JSON format for frontend consumption
 /// </summary>
+[Authorize]
 [ApiController]
 [Route("api/[controller]")]
 public class MetricsController : ControllerBase
@@ -26,6 +28,7 @@ public class MetricsController : ControllerBase
     /// <returns>Metrics summary with message counts and performance stats</returns>
     [HttpGet]
     [ProducesResponseType(typeof(MetricsSummaryDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public IActionResult GetMetrics()
     {
