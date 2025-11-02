@@ -133,6 +133,7 @@ try
     builder.Services.AddScoped<AnalyticsDataCombiner>();
     builder.Services.AddSingleton<IRabbitMQPublisher, RabbitMQPublisher>();
     builder.Services.AddScoped<IUserService, UserService>();
+    builder.Services.AddSingleton<MetricsService>();
 
     // Register health checks (scalable architecture - add more checks here as needed)
     builder

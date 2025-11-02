@@ -622,6 +622,44 @@ PHASE 9 — Health Checks & Metrics ✅ COMPLETED
 
 **Key Achievement:** Production-ready metrics tracking with Prometheus format! 📊
 
+✅ **JSON Metrics API Endpoint (Added for Angular Frontend):**
+   - Created MetricsService.cs: Reads Prometheus metrics programmatically and formats as JSON
+   - Created MetricsController.cs: Exposes GET /api/metrics endpoint returning MetricsSummaryDto
+   - Created MetricsSummaryDto.cs: Structured DTOs for frontend consumption
+     * MessagesMetricsDto: Published (success/failed), Consumed, Failed (by reason)
+     * PerformanceMetricsDto: DB operation and message processing durations with percentiles
+   - Calculates statistics:
+     * Counters: Direct value reads with label filtering
+     * Histograms: Average, P50, P95, P99 percentiles (approximated)
+   - Registered MetricsService as Singleton in Program.cs
+   - Endpoint available at GET /api/metrics (no auth required, public metrics)
+   
+**Files Created:**
+   - WebAnalytics.Shared/DTOs/MetricsSummaryDto.cs (50 lines)
+   - WebAnalytics.Api/Services/MetricsService.cs (181 lines)
+   - WebAnalytics.Api/Controllers/MetricsController.cs (45 lines)
+
+**Files Modified:**
+   - WebAnalytics.Api/Program.cs (registered MetricsService)
+
+**JSON Response Structure:**
+```json
+{
+  "messages": {
+    "published": { "success": 150, "failed": 2, "total": 152 },
+    "consumed": 148,
+    "failed": { "dbError": 1, "jsonError": 0, "maxRetries": 1, "unexpected": 0, "total": 2 }
+  },
+  "performance": {
+    "dbOperation": { "avgMs": 45.2, "p50Ms": 38.5, "p95Ms": 89.1, "p99Ms": 120.3, "count": 148 },
+    "messageProcessing": { "avgMs": 120.5, "p50Ms": 95.2, "p95Ms": 250.8, "p99Ms": 380.1, "count": 148 }
+  },
+  "timestamp": "2025-11-02T14:30:00Z"
+}
+```
+
+**Key Achievement:** Frontend-ready JSON metrics endpoint for Angular dashboard integration! 📊🎨
+
 PHASE 10 — Unit Tests ✅ COMPLETED
 --------------------------------------------
 ✅ **Test Project Setup:**
