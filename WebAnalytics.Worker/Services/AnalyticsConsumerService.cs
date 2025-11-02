@@ -105,9 +105,13 @@ public class AnalyticsConsumerService : BackgroundService, IAsyncDisposable
                 var body = ea.Body.ToArray();
                 var messageId = ea.BasicProperties.MessageId ?? Guid.NewGuid().ToString();
                 var deliveryTag = ea.DeliveryTag;
+                var processingStopwatch = System.Diagnostics.Stopwatch.StartNew();
 
                 try
                 {
+                    // Track message consumed
+                    AnalyticsWorkerMetrics.MessagesConsumedTotal.Inc();
+
                     // Parse message
                     var message = Encoding.UTF8.GetString(body);
                     Log.Information("Received message {MessageId} from queue", messageId);
@@ -116,10 +120,12 @@ public class AnalyticsConsumerService : BackgroundService, IAsyncDisposable
                     var analyticsData = JsonSerializer.Deserialize<AnalyticsDataDto>(message);
                     if (analyticsData == null)
                     {
+                        processingStopwatch.Stop();
                         Log.Warning(
                             "Failed to deserialize message {MessageId}: null result",
                             messageId
                         );
+                        AnalyticsWorkerMetrics.MessagesFailedTotal.WithLabels("json_error").Inc();
                         await PublishToDLQ(body, "Deserialization returned null", messageId, 0);
                         await _channel.BasicNackAsync(deliveryTag, false, false);
                         return;
@@ -136,16 +142,26 @@ public class AnalyticsConsumerService : BackgroundService, IAsyncDisposable
 
                     // Process message with retry logic
                     await ProcessMessageWithRetry(analyticsData, body, deliveryTag, messageId);
+
+                    // Track successful processing duration
+                    processingStopwatch.Stop();
+                    AnalyticsWorkerMetrics.MessageProcessingDurationSeconds.Observe(
+                        processingStopwatch.Elapsed.TotalSeconds
+                    );
                 }
                 catch (JsonException ex)
                 {
+                    processingStopwatch.Stop();
                     Log.Error(ex, "Failed to parse JSON for message {MessageId}", messageId);
+                    AnalyticsWorkerMetrics.MessagesFailedTotal.WithLabels("json_error").Inc();
                     await PublishToDLQ(body, $"JSON parsing error: {ex.Message}", messageId, 0);
                     await _channel.BasicNackAsync(deliveryTag, false, false);
                 }
                 catch (Exception ex)
                 {
+                    processingStopwatch.Stop();
                     Log.Error(ex, "Unexpected error processing message {MessageId}", messageId);
+                    AnalyticsWorkerMetrics.MessagesFailedTotal.WithLabels("unexpected").Inc();
                     await PublishToDLQ(body, $"Unexpected error: {ex.Message}", messageId, 0);
                     await _channel.BasicNackAsync(deliveryTag, false, false);
                 }
@@ -229,6 +245,7 @@ public class AnalyticsConsumerService : BackgroundService, IAsyncDisposable
                     retryCount,
                     messageId
                 );
+                AnalyticsWorkerMetrics.MessagesFailedTotal.WithLabels("db_error").Inc();
                 await PublishToDLQ(
                     originalBody,
                     $"Database error: {ex.Message}",
@@ -262,6 +279,7 @@ public class AnalyticsConsumerService : BackgroundService, IAsyncDisposable
                     retryCount,
                     messageId
                 );
+                AnalyticsWorkerMetrics.MessagesFailedTotal.WithLabels("max_retries").Inc();
                 await PublishToDLQ(
                     originalBody,
                     $"Max retries exceeded: {ex.Message}",
@@ -280,6 +298,9 @@ public class AnalyticsConsumerService : BackgroundService, IAsyncDisposable
     /// </summary>
     private async Task SaveToDatabaseAsync(AnalyticsDataDto data)
     {
+        // Track DB operation duration
+        var dbStopwatch = System.Diagnostics.Stopwatch.StartNew();
+
         // Create a scope to get a DbContext instance
         using var scope = _serviceProvider.CreateScope();
         var context = scope.ServiceProvider.GetRequiredService<WebAnalyticsDbContext>();
@@ -370,6 +391,12 @@ public class AnalyticsConsumerService : BackgroundService, IAsyncDisposable
 
             await context.SaveChangesAsync();
             await transaction.CommitAsync();
+
+            // Track DB operation duration
+            dbStopwatch.Stop();
+            AnalyticsWorkerMetrics.DbOperationDurationSeconds.Observe(
+                dbStopwatch.Elapsed.TotalSeconds
+            );
 
             Log.Information(
                 "Successfully saved and aggregated: Page={Page}, Date={Date}, DailyTotals=(Users:{Users}, Sessions:{Sessions}, Views:{Views})",

@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
+using Prometheus;
 using RabbitMQ.Client;
 using Serilog;
 using WebAnalytics.Api.HealthChecks;
@@ -169,6 +170,11 @@ try
     }
 
     app.UseHttpsRedirection();
+
+    // Enable Prometheus metrics
+    // This exposes /metrics endpoint and tracks HTTP requests automatically
+    app.UseMetricServer(); // Exposes /metrics endpoint
+    app.UseHttpMetrics(); // Tracks HTTP request metrics automatically
 
     app.UseAuthentication();
     app.UseAuthorization();

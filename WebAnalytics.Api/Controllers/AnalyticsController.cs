@@ -115,13 +115,25 @@ public class AnalyticsController : ControllerBase
             }
 
             // 5. Publish combined data to RabbitMQ
-            await _publisher.PublishAnalyticsDataAsync(combinedData);
+            try
+            {
+                await _publisher.PublishAnalyticsDataAsync(combinedData);
 
-            Log.Information(
-                "Successfully published combined analytics data to RabbitMQ: Page={Page}, Date={Date}",
-                combinedData.Page,
-                combinedData.Date
-            );
+                // Track successful message publication
+                AnalyticsMetrics.MessagesPublishedTotal.WithLabels("success").Inc();
+
+                Log.Information(
+                    "Successfully published combined analytics data to RabbitMQ: Page={Page}, Date={Date}",
+                    combinedData.Page,
+                    combinedData.Date
+                );
+            }
+            catch (Exception)
+            {
+                // Track failed message publication
+                AnalyticsMetrics.MessagesPublishedTotal.WithLabels("failed").Inc();
+                throw; // Re-throw to be caught by outer catch
+            }
 
             return Accepted(new { message = "Analytics data ingested successfully", combinedData });
         }
