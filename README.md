@@ -389,7 +389,3 @@ If you see CORS errors when accessing the API from the frontend:
 - **Logging**: Serilog
 - **Documentation**: Swagger/OpenAPI
 
-## License
-
-This project was built as part of the ElectroPi Hiring Quest.
-
